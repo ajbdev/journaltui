@@ -193,11 +193,15 @@ impl Buffer {
         }
     }
 
-    /// True once Phase 4 lands; for now the snapshot is kept in sync and this
-    /// always returns `false`. Leaving the comparison here lets the calendar
-    /// and status widgets call `dirty()` unconditionally.
+    /// Edits since last load/save.
     pub fn dirty(&self) -> bool {
         self.lines != self.original
+    }
+
+    /// Snapshot the current `lines` as the saved baseline. Called after a
+    /// successful `:w` so `dirty()` returns false until the next edit.
+    pub fn mark_saved(&mut self) {
+        self.original = self.lines.clone();
     }
 
     /// True if the buffer would render a prompt placeholder — i.e., no text
@@ -278,6 +282,22 @@ impl BufferMap {
 
     pub fn dirty_count(&self) -> usize {
         self.dirty_dates().count()
+    }
+
+    /// After a successful save, snapshot every buffer's current lines as its
+    /// new baseline. Buffers whose entries were removed (empty body) become
+    /// dirty-free with a `[""]` baseline, which matches the calendar's
+    /// "no entry" view.
+    pub fn mark_all_saved(&mut self) {
+        for buf in self.map.values_mut() {
+            buf.mark_saved();
+        }
+    }
+
+    /// Drop all buffers. Called by `:reload!` when the user accepts
+    /// discarding unsaved changes.
+    pub fn clear(&mut self) {
+        self.map.clear();
     }
 }
 

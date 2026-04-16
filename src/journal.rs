@@ -8,7 +8,8 @@
 //! algorithms implemented here.
 
 use std::collections::BTreeMap;
-use std::fs;
+use std::fs::{self, File};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::time::SystemTime;
@@ -79,6 +80,82 @@ impl Journal {
 
     pub fn has_entry(&self, date: NaiveDate) -> bool {
         self.entries.contains_key(&date)
+    }
+
+    /// Replace the stored body for `date`. An empty body (after trimming
+    /// surrounding blank lines) deletes the entry — matches `SPEC.md §11`:
+    /// "saving a buffer that's been emptied deletes the entry."
+    pub fn apply_entry(&mut self, date: NaiveDate, body: String) {
+        let trimmed = trim_blank_lines(&body);
+        if trimmed.is_empty() {
+            self.entries.remove(&date);
+        } else {
+            self.entries.insert(date, Entry { date, body: trimmed });
+        }
+    }
+
+    /// Fail with a helpful message if `journal.md` has been modified on disk
+    /// since we last loaded or saved it. Bypassed by `:w!`.
+    pub fn check_mtime_unchanged(&self) -> Result<()> {
+        let disk = fs::metadata(&self.path)
+            .ok()
+            .and_then(|m| m.modified().ok());
+        if disk != self.mtime {
+            bail!("file changed on disk — use :reload to re-read or :w! to overwrite");
+        }
+        Ok(())
+    }
+
+    /// Atomically write the current entries back to disk. Sequence:
+    /// `write → fsync → rename → fsync(parent)`. The parent-dir fsync is a
+    /// no-op on platforms that don't support it. See `SPEC.md §3`.
+    pub fn save(&mut self) -> Result<()> {
+        let parent = self
+            .path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(|p| p.to_path_buf())
+            .unwrap_or_else(|| PathBuf::from("."));
+        if !parent.exists() {
+            fs::create_dir_all(&parent)
+                .with_context(|| format!("creating {}", parent.display()))?;
+        }
+
+        // Per-spec tmp name: `<path>.tmp` (not `<stem>.tmp`) so git-ignore
+        // rules in the user's repo match `journal.md.tmp` cleanly.
+        let tmp = {
+            let mut os = self.path.as_os_str().to_os_string();
+            os.push(".tmp");
+            PathBuf::from(os)
+        };
+        let text = render(&self.entries);
+        {
+            let mut f =
+                File::create(&tmp).with_context(|| format!("creating {}", tmp.display()))?;
+            f.write_all(text.as_bytes())
+                .with_context(|| format!("writing {}", tmp.display()))?;
+            f.sync_all()
+                .with_context(|| format!("fsync {}", tmp.display()))?;
+        }
+        fs::rename(&tmp, &self.path)
+            .with_context(|| format!("rename {} → {}", tmp.display(), self.path.display()))?;
+
+        // Best-effort parent-dir fsync. On Unix this pins the rename durably;
+        // on Windows the File::open of a directory will error and we skip.
+        if let Ok(dir) = File::open(&parent) {
+            let _ = dir.sync_all();
+        }
+
+        self.mtime = fs::metadata(&self.path).ok().and_then(|m| m.modified().ok());
+        Ok(())
+    }
+
+    /// Re-read the journal from disk in place. Caller is responsible for
+    /// deciding what to do with stale in-memory buffers.
+    pub fn reload(&mut self) -> Result<()> {
+        let fresh = Journal::load(&self.path)?;
+        *self = fresh;
+        Ok(())
     }
 }
 

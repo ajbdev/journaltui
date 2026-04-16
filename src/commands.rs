@@ -13,6 +13,8 @@ use anyhow::{bail, Context, Result};
 use chrono::NaiveDate;
 
 use crate::app::App;
+use crate::buffers::BufferMap;
+use crate::journal::Journal;
 
 /// Parsed command, pre-execution.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -70,9 +72,8 @@ fn empty(rest: &str, cmd: Cmd) -> Result<Cmd> {
     Ok(cmd)
 }
 
-/// Execute a parsed command against `app`. Phase 5 stubs the I/O commands;
-/// their full implementations land in Phase 6 (`:w`, `:reload`) and Phase 7
-/// (`:push`, `:pull`).
+/// Execute a parsed command against `app`. I/O-bound commands (`:w`, `:wq`,
+/// `:reload`) do their real work here; `:push` / `:pull` arrive in Phase 7.
 pub fn execute(cmd: Cmd, app: &mut App) -> Result<()> {
     match cmd {
         Cmd::Quit { bang: false } => {
@@ -88,13 +89,12 @@ pub fn execute(cmd: Cmd, app: &mut App) -> Result<()> {
         Cmd::Quit { bang: true } => {
             app.should_quit = true;
         }
-        Cmd::Write { .. } => {
-            // Phase 6 installs the real save pipeline; this stub is here so
-            // Ctrl-S works as a muscle-memory no-op before then.
-            app.note_info("save (`:w`) is not yet implemented");
+        Cmd::Write { bang } => {
+            save_all(app, bang)?;
         }
         Cmd::WriteQuit => {
-            app.note_info("`:wq` is not yet implemented");
+            save_all(app, false)?;
+            app.should_quit = true;
         }
         Cmd::Push | Cmd::Pull => {
             bail!("git integration is not yet available");
@@ -105,8 +105,8 @@ pub fn execute(cmd: Cmd, app: &mut App) -> Result<()> {
         Cmd::Date(d) => {
             app.selected = d;
         }
-        Cmd::Reload { .. } => {
-            bail!("reload is not yet implemented");
+        Cmd::Reload { bang } => {
+            reload(app, bang)?;
         }
         Cmd::Messages => {
             app.open_messages();
@@ -115,6 +115,57 @@ pub fn execute(cmd: Cmd, app: &mut App) -> Result<()> {
             app.open_help();
         }
     }
+    Ok(())
+}
+
+/// Flush every dirty buffer into the `Journal`, write to disk atomically,
+/// and re-baseline the buffers. `:w!` skips the on-disk mtime check.
+fn save_all(app: &mut App, bang: bool) -> Result<()> {
+    if !bang {
+        app.journal
+            .check_mtime_unchanged()
+            .context("refusing to overwrite")?;
+    }
+    let dirty: Vec<NaiveDate> = app.buffers.dirty_dates().collect();
+    if dirty.is_empty() {
+        // Nothing to flush, but still honor the spec's "successful save"
+        // semantics — a save with nothing dirty is a no-op that doesn't
+        // complain.
+        return Ok(());
+    }
+    apply_dirty_to_journal(&mut app.journal, &app.buffers, &dirty);
+    app.journal.save().context("saving journal")?;
+    app.buffers.mark_all_saved();
+    let n = dirty.len();
+    app.note_info(format!(
+        "saved {n} {}",
+        if n == 1 { "entry" } else { "entries" }
+    ));
+    Ok(())
+}
+
+/// Project each dirty buffer's body into the journal's entry map. Empty
+/// bodies delete the entry (spec §11).
+fn apply_dirty_to_journal(journal: &mut Journal, buffers: &BufferMap, dirty: &[NaiveDate]) {
+    for date in dirty {
+        let body = buffers
+            .get(*date)
+            .expect("dirty date must have a buffer")
+            .to_body();
+        journal.apply_entry(*date, body);
+    }
+}
+
+fn reload(app: &mut App, bang: bool) -> Result<()> {
+    if !bang && app.buffers.dirty_count() > 0 {
+        bail!(
+            "{} unsaved entries — use :reload! to discard",
+            app.buffers.dirty_count()
+        );
+    }
+    app.journal.reload().context("reloading journal")?;
+    app.buffers.clear();
+    app.note_info("reloaded");
     Ok(())
 }
 
