@@ -421,4 +421,50 @@ mod tests {
         assert!(!buf(&["x"]).is_empty());
         assert!(!buf(&["", ""]).is_empty());
     }
+
+    #[test]
+    fn buffer_map_preserves_edits_across_date_switches() {
+        // Regression guard for `SPEC.md §11`: "Navigating to other dates
+        // does not discard unsaved changes."
+        use crate::journal::Journal;
+        use std::collections::BTreeMap;
+        use std::path::PathBuf;
+
+        let j = Journal {
+            path: PathBuf::from("/tmp/nonexistent.md"),
+            entries: BTreeMap::new(),
+            mtime: None,
+        };
+        let mut map = BufferMap::new();
+        let d1 = NaiveDate::from_ymd_opt(2026, 3, 1).unwrap();
+        let d2 = NaiveDate::from_ymd_opt(2026, 3, 2).unwrap();
+
+        map.ensure(d1, &j).insert_str("hello");
+        map.ensure(d2, &j).insert_str("world");
+        // Come back to d1 — the edit must still be there.
+        assert_eq!(map.ensure(d1, &j).lines, vec!["hello"]);
+        assert_eq!(map.ensure(d2, &j).lines, vec!["world"]);
+    }
+
+    #[test]
+    fn dirty_count_tracks_multiple_edited_buffers() {
+        use crate::journal::Journal;
+        use std::collections::BTreeMap;
+        use std::path::PathBuf;
+
+        let j = Journal {
+            path: PathBuf::from("/tmp/nonexistent.md"),
+            entries: BTreeMap::new(),
+            mtime: None,
+        };
+        let mut map = BufferMap::new();
+        let d1 = NaiveDate::from_ymd_opt(2026, 3, 1).unwrap();
+        let d2 = NaiveDate::from_ymd_opt(2026, 3, 2).unwrap();
+        let d3 = NaiveDate::from_ymd_opt(2026, 3, 3).unwrap();
+
+        map.ensure(d1, &j); // created but untouched → not dirty
+        map.ensure(d2, &j).insert_char('x');
+        map.ensure(d3, &j).insert_char('y');
+        assert_eq!(map.dirty_count(), 2);
+    }
 }

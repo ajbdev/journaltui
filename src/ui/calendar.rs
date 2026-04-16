@@ -3,13 +3,11 @@
 //! Renders the selected date's month as a Sunday-first grid with visual nav
 //! arrows in the header. Colors encode state (`SPEC.md §10`, `PLAN.md §5.5`):
 //!
-//!   - dim gray: date has no entry
-//!   - bold:     date has a saved entry
+//!   - dim gray:  date has no entry and no dirty buffer
+//!   - bold:      date has a saved entry
+//!   - bold yellow: dirty buffer — user has edits not yet saved
 //!   - underline: today (composes with other styles)
-//!   - reverse:  selected (overrides)
-//!
-//! The dirty-buffer styling (bold yellow) arrives with the BufferMap in
-//! Phase 4; this widget already has a hook for it.
+//!   - reverse:   selected (overrides)
 
 use chrono::{Datelike, NaiveDate};
 use ratatui::buffer::Buffer;
@@ -76,28 +74,42 @@ pub fn render(area: Rect, buf: &mut Buffer, app: &App) {
 }
 
 /// Build a styled span for one date cell based on its state relative to the
-/// app (saved entry? today? selected?).
+/// app (saved entry? dirty buffer? today? selected?).
 fn cell_span(date: NaiveDate, app: &App) -> Span<'static> {
     let text = format!("{:>2}", date.day());
     let is_selected = date == app.selected;
     let is_today = date == app.today;
     let has_entry = app.journal.has_entry(date);
+    let is_dirty = app
+        .buffers
+        .get(date)
+        .map(|b| b.dirty())
+        .unwrap_or(false);
 
-    let mut style = Style::default();
-    if has_entry {
-        style = style.add_modifier(Modifier::BOLD);
+    // Base style from entry state. Dirty takes precedence over plain-saved,
+    // since a user looking at the calendar cares more about "what's unsaved"
+    // than "what's on disk".
+    let mut style = if is_dirty {
+        Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)
+    } else if has_entry {
+        Style::default().add_modifier(Modifier::BOLD)
     } else {
-        style = style.fg(Color::DarkGray);
-    }
+        Style::default().fg(Color::DarkGray)
+    };
     if is_today {
         style = style.add_modifier(Modifier::UNDERLINED);
     }
     if is_selected {
-        // Reverse-video on an accent background overrides anything above.
+        // Selection uses an accent background; fg picks up yellow when
+        // dirty so the "this needs saving" signal survives selection.
+        let fg = if is_dirty { Color::Yellow } else { Color::White };
         style = Style::default()
             .bg(Color::Blue)
-            .fg(Color::White)
+            .fg(fg)
             .add_modifier(Modifier::BOLD);
+        if is_today {
+            style = style.add_modifier(Modifier::UNDERLINED);
+        }
     }
     Span::styled(text, style)
 }
