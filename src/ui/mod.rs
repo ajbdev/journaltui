@@ -18,6 +18,7 @@
 
 pub mod calendar;
 pub mod editor;
+pub mod markdown;
 pub mod status;
 
 use ratatui::layout::{Constraint, Layout};
