@@ -106,26 +106,35 @@ fn render_buffer(frame: &mut Frame, area: Rect, app: &mut App) {
     );
     let scroll = buffer.scroll as usize;
 
-    // Build the visible rows as styled lines.
-    let visible_height = area.height as usize;
-    let mut out_lines: Vec<Line> = Vec::with_capacity(visible_height);
-    for row in layout
-        .rows
-        .iter()
-        .skip(scroll)
-        .take(visible_height)
-    {
-        let logical_line = &buffer.lines[row.logical];
-        let spans = if logical_line.is_empty() {
-            Vec::new()
-        } else {
-            let full = tokenize_line(logical_line);
-            let sliced = slice_spans(&full, row.start, row.end);
-            sliced.into_iter().map(expand_tabs).collect()
-        };
-        out_lines.push(Line::from(spans));
+    // Empty buffer with a journaling prompt attached: render the prompt as
+    // dim-italic ghost text. The terminal cursor still lands at (0, 0),
+    // which sits on the first glyph of the prompt — typing clears it
+    // because the buffer stops being empty.
+    if let Some(text) = buffer.prompt.filter(|_| buffer.is_empty()) {
+        let line = Line::from(Span::styled(
+            text.to_string(),
+            Style::default()
+                .fg(Color::DarkGray)
+                .add_modifier(Modifier::ITALIC),
+        ));
+        Paragraph::new(line).render(area, frame.buffer_mut());
+    } else {
+        // Build the visible rows as styled lines.
+        let visible_height = area.height as usize;
+        let mut out_lines: Vec<Line> = Vec::with_capacity(visible_height);
+        for row in layout.rows.iter().skip(scroll).take(visible_height) {
+            let logical_line = &buffer.lines[row.logical];
+            let spans = if logical_line.is_empty() {
+                Vec::new()
+            } else {
+                let full = tokenize_line(logical_line);
+                let sliced = slice_spans(&full, row.start, row.end);
+                sliced.into_iter().map(expand_tabs).collect()
+            };
+            out_lines.push(Line::from(spans));
+        }
+        Paragraph::new(out_lines).render(area, frame.buffer_mut());
     }
-    Paragraph::new(out_lines).render(area, frame.buffer_mut());
 
     if matches!(focus, Focus::Browse | Focus::Edit) && layout.cursor_row >= scroll {
         let row_on_screen = layout.cursor_row - scroll;

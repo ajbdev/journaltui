@@ -337,11 +337,19 @@ impl App {
 
     fn enter_edit_from_calendar(&mut self) {
         let has_entry = self.journal.has_entry(self.selected);
-        let buf = self.buffers.ensure(self.selected, &self.journal);
-        if has_entry {
-            buf.move_to_end();
-        } else {
-            buf.cursor = CursorPos::default();
+        {
+            let buf = self.buffers.ensure(self.selected, &self.journal);
+            if has_entry {
+                buf.move_to_end();
+            } else {
+                buf.cursor = CursorPos::default();
+            }
+        }
+        // Freshly empty buffers get a new prompt on each Edit entry — per
+        // `SPEC.md §11` a repeat visit to an untouched empty date may show
+        // a different prompt, a small bit of variety.
+        if !has_entry {
+            self.buffers.refresh_prompt_if_empty(self.selected);
         }
         self.focus = Focus::Edit;
     }

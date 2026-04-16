@@ -18,6 +18,7 @@ use std::collections::HashMap;
 use chrono::NaiveDate;
 
 use crate::journal::Journal;
+use crate::prompts::PromptQueue;
 
 /// Cursor position within a buffer. `col` is a **byte offset** into the
 /// logical line, not a visual column — the visual column (after tab expansion
@@ -40,6 +41,9 @@ pub struct Buffer {
     /// Snapshot of `lines` as of the last load/save. Dirty tracking in
     /// Phase 4 compares the current `lines` against this.
     pub original: Vec<String>,
+    /// Journaling prompt shown as placeholder text when this buffer is still
+    /// empty (`SPEC.md §11`). `None` for buffers loaded from a saved entry.
+    pub prompt: Option<&'static str>,
 }
 
 impl Buffer {
@@ -61,6 +65,7 @@ impl Buffer {
             cursor: CursorPos::default(),
             scroll: 0,
             original,
+            prompt: None,
         }
     }
 
@@ -245,10 +250,12 @@ fn next_boundary(s: &str, from: usize) -> usize {
 
 /// Map of `NaiveDate` → `Buffer`. Lazy-populated: a date's buffer is created
 /// the first time it's visited, loaded from the `Journal` if the entry
-/// exists.
+/// exists. Owns the shared `PromptQueue` so every empty new buffer can
+/// grab a fresh prompt.
 #[derive(Debug, Default)]
 pub struct BufferMap {
     map: HashMap<NaiveDate, Buffer>,
+    prompts: PromptQueue,
 }
 
 impl BufferMap {
@@ -269,6 +276,17 @@ impl BufferMap {
         self.map
             .entry(date)
             .or_insert_with(|| Buffer::from_journal(date, journal))
+    }
+
+    /// If the buffer for `date` is currently empty, assign a fresh prompt.
+    /// Called when the user enters Edit on an empty date — each re-entry
+    /// may show a different prompt (`SPEC.md §11` manual-check).
+    pub fn refresh_prompt_if_empty(&mut self, date: NaiveDate) {
+        if let Some(buf) = self.map.get_mut(&date) {
+            if buf.is_empty() {
+                buf.prompt = Some(self.prompts.next());
+            }
+        }
     }
 
     /// Iterate over dates whose buffers are currently dirty. Phase 4 uses
@@ -314,6 +332,7 @@ mod tests {
             cursor: CursorPos::default(),
             scroll: 0,
             original,
+            prompt: None,
         }
     }
 

@@ -13,4 +13,5 @@ pub mod commands;
 pub mod config;
 pub mod git;
 pub mod journal;
+pub mod prompts;
 pub mod ui;
