@@ -16,7 +16,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Widget};
 
-use crate::app::{App, Focus};
+use crate::app::{App, Focus, SyncState};
 use crate::journal::{month_name, ordinal_suffix};
 
 pub fn render(area: Rect, buf: &mut Buffer, app: &App) {
@@ -68,7 +68,24 @@ fn render_persistent(area: Rect, buf: &mut Buffer, app: &App) {
         spans.push(Span::raw(" · "));
         spans.push(Span::raw(format!("{unsaved} unsaved")));
     }
+    if let Some(text) = sync_text(app) {
+        spans.push(Span::raw(" · "));
+        spans.push(Span::raw(text));
+    }
     Paragraph::new(Line::from(spans))
         .style(Style::default().fg(Color::DarkGray))
         .render(area, buf);
+}
+
+/// Render the sync field if meaningful. `Idle` with no prior push is `None`
+/// — we don't want to show `synced —` on a repo that's never pushed.
+fn sync_text(app: &App) -> Option<String> {
+    app.git.as_ref()?;
+    match app.sync_state {
+        SyncState::Offline => Some("offline".to_string()),
+        SyncState::PushFailed => Some("push failed".to_string()),
+        SyncState::Idle => app
+            .last_synced
+            .map(|t| format!("synced {}", t.format("%H:%M"))),
+    }
 }

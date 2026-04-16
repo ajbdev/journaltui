@@ -12,11 +12,11 @@ rand = "0.8"
 ratatui = "0.29"
 regex = "1"
 serde = { version = "1", features = ["derive"] }
+tempfile = "3"
 toml = "0.8"
 unicode-width = "0.1"
 
 [dev-dependencies]
-tempfile = "3"
 pretty_assertions = "1"
 
 [profile.release]

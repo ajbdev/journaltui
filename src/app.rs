@@ -12,16 +12,22 @@
 //!   - `sticky_error` — single-line error banner dismissed by `Esc`.
 
 use std::collections::VecDeque;
+use std::time::{Duration, Instant};
 
-use chrono::{Datelike, Days, NaiveDate};
+use chrono::{DateTime, Datelike, Days, Local, NaiveDate};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::buffers::{BufferMap, CursorPos};
 use crate::commands::{self, Cmd};
+use crate::git::Git;
 use crate::journal::Journal;
 
 /// Cap on the `:messages` history. Old entries fall off the front.
 const MESSAGES_CAP: usize = 100;
+
+/// How long to wait after the last save before firing a push. Rapid saves
+/// collapse into one push (`SPEC.md §5`).
+pub const PUSH_DEBOUNCE: Duration = Duration::from_secs(3);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Focus {
@@ -34,6 +40,16 @@ pub enum Focus {
 pub enum Modal {
     Messages,
     Help,
+}
+
+/// Coarse-grained sync status surfaced on the status line. We're single-
+/// threaded so the transient `Pushing` / `Pulling` states are never observed
+/// mid-render; they're reserved for the Phase-?-future async split.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SyncState {
+    Idle,
+    Offline,
+    PushFailed,
 }
 
 pub struct App {
@@ -52,6 +68,16 @@ pub struct App {
     /// Persistent error banner; occupies the status line until the user hits
     /// `Esc`. Phase 11 refines this into a typed `StatusMsg` with severity.
     pub sticky_error: Option<String>,
+    /// Some iff the journal lives inside a git repo. Absent ⇒ git features
+    /// are disabled silently (`SPEC.md §5`).
+    pub git: Option<Git>,
+    /// Set by `:w` when there are git-tracked changes to push. The tick
+    /// loop fires the push once this instant has passed.
+    pub push_due: Option<Instant>,
+    pub sync_state: SyncState,
+    /// Wall-clock time of the last successful push. Displayed as
+    /// `synced HH:MM` on the status line.
+    pub last_synced: Option<DateTime<Local>>,
     pub should_quit: bool,
 }
 
@@ -67,7 +93,56 @@ impl App {
             modal: None,
             messages: VecDeque::new(),
             sticky_error: None,
+            git: None,
+            push_due: None,
+            sync_state: SyncState::Idle,
+            last_synced: None,
             should_quit: false,
+        }
+    }
+
+    /// Attach a git handle. Builder-style so `main` can do the detection and
+    /// optionally skip it (e.g., for future test harnesses).
+    pub fn with_git(mut self, git: Option<Git>) -> Self {
+        self.git = git;
+        self
+    }
+
+    /// Schedule a push `PUSH_DEBOUNCE` from now. Successive saves reset the
+    /// timer so a burst of edits collapses into one push.
+    pub fn schedule_push(&mut self) {
+        self.push_due = Some(Instant::now() + PUSH_DEBOUNCE);
+    }
+
+    /// Fire a push synchronously, regardless of the debounce timer. Used on
+    /// `:wq` so the user doesn't hit "quit" and lose the pending push.
+    pub fn flush_push_now(&mut self) {
+        self.push_due = None;
+        self.try_push();
+    }
+
+    fn try_push(&mut self) {
+        let Some(git) = self.git.clone() else {
+            return;
+        };
+        match git.push_force_with_lease() {
+            Ok(()) => {
+                self.sync_state = SyncState::Idle;
+                self.last_synced = Some(Local::now());
+                self.push_message("pushed".to_string());
+            }
+            Err(e) => {
+                let msg = format!("{e}");
+                // A very light heuristic — the real world has dozens of
+                // ways `git push` can fail. "offline"-ish is a nicer
+                // default than "push failed" for the common case.
+                self.sync_state = if looks_offline(&msg) {
+                    SyncState::Offline
+                } else {
+                    SyncState::PushFailed
+                };
+                self.set_error(format!("push failed: {msg}"));
+            }
         }
     }
 
@@ -318,7 +393,24 @@ impl App {
         f(buf);
     }
 
-    pub fn tick(&mut self) {}
+    pub fn tick(&mut self) {
+        if let Some(due) = self.push_due {
+            if Instant::now() >= due {
+                self.push_due = None;
+                self.try_push();
+            }
+        }
+    }
+}
+
+/// Heuristic: does this git error message look like a network/auth failure
+/// the user should simply retry later? Keeps the status line's "offline"
+/// signal from being misleading.
+fn looks_offline(msg: &str) -> bool {
+    let m = msg.to_lowercase();
+    ["could not resolve host", "network is unreachable", "connection refused", "timed out", "no route to host"]
+        .iter()
+        .any(|needle| m.contains(needle))
 }
 
 // --- Calendar-math helpers ------------------------------------------------

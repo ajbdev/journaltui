@@ -23,6 +23,7 @@ use ratatui::Terminal;
 
 use journaltui::app::App;
 use journaltui::cli::{self, Invocation};
+use journaltui::git::Git;
 use journaltui::journal::Journal;
 use journaltui::ui;
 
@@ -61,14 +62,23 @@ fn main() -> Result<()> {
     let journal = match invocation {
         Invocation::Open { path } => load_journal(&path)?,
     };
+
+    // Detect git before entering raw mode — if pull prompts for auth on
+    // stderr (e.g., missing SSH key), the user's shell should see the
+    // message in context.
+    let git = Git::detect(&journal.path);
+    if let Some(g) = &git {
+        // Spec §5: best-effort pull on startup. A failure is surfaced as a
+        // startup warning but does not block entering the TUI.
+        let _ = g.pull();
+    }
+
     let today = Local::now().date_naive();
-    let mut app = App::new(journal, today);
+    let mut app = App::new(journal, today).with_git(git);
 
     install_panic_hook();
     let mut terminal = setup_terminal()?;
     let _guard = TermGuard;
-    // Guard drops at function exit, restoring the terminal regardless of how
-    // `run` returns (Ok, Err, or via `?`).
     run(&mut terminal, &mut app)
 }
 

@@ -94,10 +94,29 @@ pub fn execute(cmd: Cmd, app: &mut App) -> Result<()> {
         }
         Cmd::WriteQuit => {
             save_all(app, false)?;
+            // Spec §5: push on clean exit. Flush whatever the debouncer
+            // scheduled so the user doesn't quit and lose the push.
+            if app.push_due.is_some() {
+                app.flush_push_now();
+            }
             app.should_quit = true;
         }
-        Cmd::Push | Cmd::Pull => {
-            bail!("git integration is not yet available");
+        Cmd::Push => {
+            let git = app
+                .git
+                .clone()
+                .ok_or_else(|| anyhow::anyhow!("no git repo"))?;
+            git.push_force_with_lease().context("git push")?;
+            app.note_info("pushed");
+            app.last_synced = Some(chrono::Local::now());
+        }
+        Cmd::Pull => {
+            let git = app
+                .git
+                .clone()
+                .ok_or_else(|| anyhow::anyhow!("no git repo"))?;
+            git.pull().context("git pull")?;
+            app.note_info("pulled");
         }
         Cmd::Today => {
             app.selected = app.today;
@@ -136,6 +155,18 @@ fn save_all(app: &mut App, bang: bool) -> Result<()> {
     apply_dirty_to_journal(&mut app.journal, &app.buffers, &dirty);
     app.journal.save().context("saving journal")?;
     app.buffers.mark_all_saved();
+
+    // If this journal lives inside a git repo, rewrite history to match the
+    // new entry set and schedule a debounced push (`SPEC.md §5`). Rebuild
+    // failures become sticky errors but the save itself already succeeded.
+    if let Some(git) = app.git.clone() {
+        if let Err(e) = git.rebuild_history(&app.journal.entries) {
+            app.set_error(format!("git history rebuild: {e}"));
+        } else {
+            app.schedule_push();
+        }
+    }
+
     let n = dirty.len();
     app.note_info(format!(
         "saved {n} {}",

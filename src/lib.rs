@@ -10,5 +10,6 @@ pub mod app;
 pub mod buffers;
 pub mod cli;
 pub mod commands;
+pub mod git;
 pub mod journal;
 pub mod ui;
