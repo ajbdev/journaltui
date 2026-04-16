@@ -61,6 +61,12 @@ fn main() -> Result<()> {
 
     let journal = match invocation {
         Invocation::Open { path } => load_journal(&path)?,
+        Invocation::Init { dir } => {
+            // `init` runs entirely before raw-mode setup so its prints and
+            // any errors land in the user's normal shell. It does not launch
+            // the TUI (`SPEC.md §4`).
+            return cli::run_init(&dir);
+        }
     };
 
     // Detect git before entering raw mode — if pull prompts for auth on
