@@ -7,6 +7,7 @@
 //! `tests/` consume it as an external crate.
 
 pub mod app;
+pub mod buffers;
 pub mod cli;
 pub mod journal;
 pub mod ui;

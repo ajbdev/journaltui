@@ -84,6 +84,8 @@ fn load_journal(path: &Path) -> Result<Journal> {
 
 fn run(terminal: &mut Tui, app: &mut App) -> Result<()> {
     loop {
+        // The editor pane mutates per-buffer scroll during render to keep the
+        // cursor in view, so we pass `&mut app` through to the draw tree.
         terminal.draw(|frame| ui::draw(frame, app))?;
 
         if app.should_quit {

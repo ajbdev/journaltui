@@ -1,7 +1,8 @@
 //! Top-level UI composition.
 //!
 //! Responsible for splitting the frame into panes and dispatching each pane
-//! to its widget. Holds no state — everything is derived from `&App`.
+//! to its widget. Holds no state — everything is derived from `&App` or
+//! `&mut App` (editor needs mutable access to update per-buffer scroll).
 //!
 //! Layout (`SPEC.md §6`):
 //!
@@ -29,18 +30,19 @@ use crate::app::App;
 /// Fixed calendar pane width in cells. See `PLAN.md §5.5`.
 pub const CAL_WIDTH: u16 = 32;
 
-pub fn draw(frame: &mut Frame, app: &App) {
+pub fn draw(frame: &mut Frame, app: &mut App) {
     let area = frame.area();
 
-    // Vertical: main area, then a one-row status line at the bottom.
     let [main, status_area] =
         Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(area);
 
-    // Horizontal: calendar fixed-width on the left, editor fills the rest.
     let [cal_area, edit_area] =
         Layout::horizontal([Constraint::Length(CAL_WIDTH), Constraint::Min(1)]).areas(main);
 
+    // `frame.buffer_mut()` returns an exclusive borrow; release between
+    // calls by scoping. Editor needs the whole frame because it also calls
+    // `set_cursor_position`.
     calendar::render(cal_area, frame.buffer_mut(), app);
-    editor::render(edit_area, frame.buffer_mut(), app);
+    editor::render(frame, edit_area, app);
     status::render(status_area, frame.buffer_mut(), app);
 }
