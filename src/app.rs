@@ -1,39 +1,57 @@
 //! Central application state and key dispatch.
 //!
-//! Phase 3 expands `App` with a `Focus` enum (`SPEC.md §7`) and a `BufferMap`
-//! keyed by date. Key handling splits into three focus-specific branches;
-//! transitions (Calendar ↔ Browse ↔ Edit) preserve buffer state per the spec.
+//! Phase 5 expands the dispatch in `on_key` to: (1) route keys to the command
+//! bar when it's open, (2) handle the layered-dismiss `Esc` precedence from
+//! `SPEC.md §7`, (3) catch `Ctrl-S` / `Ctrl-C` as the spec'd aliases for
+//! `:w` / `:q`, (4) open the command bar on `:` from Calendar or Browse.
 //!
-//! The command bar, save pipeline, and git integration (`PLAN.md §3`) land in
-//! Phases 5–7.
+//! State that showed up in this phase:
+//!   - `cmdline`    — `Some(input)` when the command bar is open.
+//!   - `modal`      — `:messages` or `:help` overlay.
+//!   - `messages`   — rolling log displayed by `:messages`.
+//!   - `sticky_error` — single-line error banner dismissed by `Esc`.
+
+use std::collections::VecDeque;
 
 use chrono::{Datelike, Days, NaiveDate};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::buffers::{BufferMap, CursorPos};
+use crate::commands::{self, Cmd};
 use crate::journal::Journal;
+
+/// Cap on the `:messages` history. Old entries fall off the front.
+const MESSAGES_CAP: usize = 100;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Focus {
-    /// Left-pane calendar selection. Default on launch. No cursor in the
-    /// right pane.
     Calendar,
-    /// Right-pane read-only cursor. Typing keys are inert; arrows move the
-    /// cursor inside the entry.
     Browse,
-    /// Right-pane editing. Printable keys insert; Enter/Backspace/Delete/Tab
-    /// behave as expected.
     Edit,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Modal {
+    Messages,
+    Help,
 }
 
 pub struct App {
     pub journal: Journal,
     pub buffers: BufferMap,
     pub selected: NaiveDate,
-    /// Today's date at startup. Does not update mid-session; opening a fresh
-    /// instance is how you get "today" if it's rolled over past midnight.
     pub today: NaiveDate,
     pub focus: Focus,
+    /// `Some(input)` when the command bar is open. Takes over the status
+    /// line and captures all keys except `Esc` (cancel) and `Enter` (submit).
+    pub cmdline: Option<String>,
+    /// Modal overlay, if any. Dismissed with `Esc`.
+    pub modal: Option<Modal>,
+    /// Rolling message log, oldest first. Shown by `:messages`.
+    pub messages: VecDeque<String>,
+    /// Persistent error banner; occupies the status line until the user hits
+    /// `Esc`. Phase 11 refines this into a typed `StatusMsg` with severity.
+    pub sticky_error: Option<String>,
     pub should_quit: bool,
 }
 
@@ -45,17 +63,100 @@ impl App {
             selected: today,
             today,
             focus: Focus::Calendar,
+            cmdline: None,
+            modal: None,
+            messages: VecDeque::new(),
+            sticky_error: None,
             should_quit: false,
         }
     }
 
+    // --- Notifications ----------------------------------------------------
+
+    /// Push an informational message into the rolling log and clear any
+    /// sticky error so the user sees the latest state.
+    pub fn note_info(&mut self, text: impl Into<String>) {
+        self.push_message(text.into());
+        self.sticky_error = None;
+    }
+
+    /// Record an error on the sticky banner and in the rolling log.
+    pub fn set_error(&mut self, text: impl Into<String>) {
+        let s: String = text.into();
+        self.push_message(format!("[!] {s}"));
+        self.sticky_error = Some(s);
+    }
+
+    fn push_message(&mut self, s: String) {
+        if self.messages.len() >= MESSAGES_CAP {
+            self.messages.pop_front();
+        }
+        self.messages.push_back(s);
+    }
+
+    pub fn open_messages(&mut self) {
+        self.modal = Some(Modal::Messages);
+    }
+    pub fn open_help(&mut self) {
+        self.modal = Some(Modal::Help);
+    }
+
+    // --- Key dispatch -----------------------------------------------------
+
     pub fn on_key(&mut self, key: KeyEvent) {
-        // Global: Ctrl-C always quits. In Phase 5 this becomes `:q`; for now
-        // it's a universal escape hatch so the user is never trapped.
-        if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
-            self.should_quit = true;
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+
+        // Ctrl-C is the universal `:q` alias (`SPEC.md §9`). Goes through
+        // the dirty-check path so the user isn't surprised by data loss.
+        if ctrl && key.code == KeyCode::Char('c') {
+            self.run_command(Cmd::Quit { bang: false });
             return;
         }
+        // Ctrl-S is the `:w` alias.
+        if ctrl && key.code == KeyCode::Char('s') {
+            self.run_command(Cmd::Write { bang: false });
+            return;
+        }
+
+        // Command bar has full priority when open.
+        if self.cmdline.is_some() {
+            self.on_key_cmdline(key);
+            return;
+        }
+
+        // Modal (`:messages` / `:help`) swallows all input except Esc.
+        if self.modal.is_some() {
+            if key.code == KeyCode::Esc {
+                self.modal = None;
+            }
+            return;
+        }
+
+        // Layered-dismiss Esc (`SPEC.md §7`):
+        //   1. cmdline (handled above)
+        //   2. sticky error banner
+        //   3. Browse/Edit → Calendar
+        //   4. otherwise no-op
+        if key.code == KeyCode::Esc {
+            if self.sticky_error.take().is_some() {
+                return;
+            }
+            if matches!(self.focus, Focus::Browse | Focus::Edit) {
+                self.focus = Focus::Calendar;
+            }
+            return;
+        }
+
+        // `:` opens the command bar from Calendar or Browse. In Edit it's a
+        // literal colon (spec'd: "does not open command bar").
+        if key.code == KeyCode::Char(':')
+            && !ctrl
+            && matches!(self.focus, Focus::Calendar | Focus::Browse)
+        {
+            self.cmdline = Some(String::new());
+            return;
+        }
+
         match self.focus {
             Focus::Calendar => self.on_key_calendar(key),
             Focus::Browse => self.on_key_browse(key),
@@ -63,21 +164,56 @@ impl App {
         }
     }
 
-    // --- Calendar focus ----------------------------------------------------
+    fn on_key_cmdline(&mut self, key: KeyEvent) {
+        let input = self
+            .cmdline
+            .as_mut()
+            .expect("cmdline is Some in this branch");
+        match key.code {
+            KeyCode::Esc => {
+                self.cmdline = None;
+            }
+            KeyCode::Enter => {
+                let text = self.cmdline.take().expect("cmdline is Some");
+                self.submit_cmdline(&text);
+            }
+            KeyCode::Backspace => {
+                input.pop();
+            }
+            KeyCode::Char(c) => {
+                // Ctrl-modifier chars (e.g. Ctrl-U) are caught above for
+                // Ctrl-S / Ctrl-C; any remaining Ctrl-letter falls through
+                // here and we ignore to avoid surprising inserts.
+                if !key.modifiers.contains(KeyModifiers::CONTROL) {
+                    input.push(c);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn submit_cmdline(&mut self, text: &str) {
+        match commands::parse(text) {
+            Ok(cmd) => self.run_command(cmd),
+            Err(e) => self.set_error(format!("{e}")),
+        }
+    }
+
+    /// Execute a command, trapping errors into the sticky banner.
+    pub fn run_command(&mut self, cmd: Cmd) {
+        if let Err(e) = commands::execute(cmd, self) {
+            self.set_error(format!("{e}"));
+        }
+    }
+
+    // --- Calendar focus ---------------------------------------------------
 
     fn on_key_calendar(&mut self, key: KeyEvent) {
         let shift = key.modifiers.contains(KeyModifiers::SHIFT);
         match key.code {
-            // Phase 3 keeps `q` as a quit shortcut from Calendar so the user
-            // isn't stranded before Phase 5 introduces `:q`. Esc on Calendar
-            // is a no-op per `SPEC.md §7` (layered dismiss has nothing to
-            // dismiss yet).
-            KeyCode::Char('q') => self.should_quit = true,
-
             KeyCode::Enter => self.enter_browse(),
             KeyCode::Char('i') => self.enter_edit_from_calendar(),
 
-            // Day / week navigation.
             KeyCode::Left => {
                 if let Some(d) = self.selected.pred_opt() {
                     self.selected = d;
@@ -110,8 +246,6 @@ impl App {
     }
 
     fn enter_browse(&mut self) {
-        // Empty date: Enter is a no-op. Only a saved entry is browseable;
-        // Edit is how you create new content (`SPEC.md §7`).
         let has_journal_entry = self.journal.has_entry(self.selected);
         let has_buffer_with_text = self
             .buffers
@@ -129,8 +263,6 @@ impl App {
     fn enter_edit_from_calendar(&mut self) {
         let has_entry = self.journal.has_entry(self.selected);
         let buf = self.buffers.ensure(self.selected, &self.journal);
-        // Per `SPEC.md §7`: "Entering Edit from Calendar positions the cursor
-        // at the end of the entry" (or 0 for an empty entry).
         if has_entry {
             buf.move_to_end();
         } else {
@@ -139,13 +271,11 @@ impl App {
         self.focus = Focus::Edit;
     }
 
-    // --- Browse focus ------------------------------------------------------
+    // --- Browse focus -----------------------------------------------------
 
     fn on_key_browse(&mut self, key: KeyEvent) {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         match key.code {
-            KeyCode::Esc => self.focus = Focus::Calendar,
-            // `i` enters Edit preserving cursor position (`SPEC.md §7`).
             KeyCode::Char('i') => self.focus = Focus::Edit,
             KeyCode::Left => self.with_buffer(|b| b.move_left()),
             KeyCode::Right => self.with_buffer(|b| b.move_right()),
@@ -159,14 +289,11 @@ impl App {
         }
     }
 
-    // --- Edit focus --------------------------------------------------------
+    // --- Edit focus -------------------------------------------------------
 
     fn on_key_edit(&mut self, key: KeyEvent) {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         match key.code {
-            KeyCode::Esc => self.focus = Focus::Calendar,
-
-            // Navigation — same as Browse.
             KeyCode::Left => self.with_buffer(|b| b.move_left()),
             KeyCode::Right => self.with_buffer(|b| b.move_right()),
             KeyCode::Up => self.with_buffer(|b| b.move_up()),
@@ -176,30 +303,21 @@ impl App {
             KeyCode::Home => self.with_buffer(|b| b.move_line_start()),
             KeyCode::End => self.with_buffer(|b| b.move_line_end()),
 
-            // Editing.
             KeyCode::Enter => self.with_buffer(|b| b.insert_newline()),
             KeyCode::Backspace => self.with_buffer(|b| b.backspace()),
             KeyCode::Delete => self.with_buffer(|b| b.delete_forward()),
-            // Spec defaults Tab to a literal `\t` (`SPEC.md §8` Edit table).
             KeyCode::Tab => self.with_buffer(|b| b.insert_char('\t')),
-            // Printable characters. Modifier=NONE or SHIFT only — avoid
-            // inserting on Ctrl-<letter>, which is reserved for shortcuts.
             KeyCode::Char(c) if !ctrl => self.with_buffer(move |b| b.insert_char(c)),
 
             _ => {}
         }
     }
 
-    /// Run `f` on the buffer for the currently-selected date, creating it on
-    /// demand. Avoids borrow-checker gymnastics from `ensure`-then-operate.
     fn with_buffer<F: FnOnce(&mut crate::buffers::Buffer)>(&mut self, f: F) {
         let buf = self.buffers.ensure(self.selected, &self.journal);
         f(buf);
     }
 
-    /// Called every main-loop tick (~100ms). Phase 3 has nothing to do here;
-    /// the push debouncer (Phase 7) and transient-message fade (Phase 11)
-    /// will hook in.
     pub fn tick(&mut self) {}
 }
 
