@@ -11,10 +11,14 @@ use std::process::Command;
 
 use anyhow::{bail, Context, Result};
 
+use crate::config;
+
 #[derive(Debug)]
 pub enum Invocation {
     /// Open the journal at the given path.
     Open { path: PathBuf },
+    /// Bare `journaltui` with no args — resolve via config or default.
+    OpenDefault,
     /// Scaffold a new journal at `dir`.
     Init { dir: PathBuf },
 }
@@ -26,7 +30,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation> {
     let positional: Vec<String> = args.collect();
 
     match positional.as_slice() {
-        [] => bail!("usage: journaltui <path-to-journal.md> | journaltui init <dir>"),
+        [] => Ok(Invocation::OpenDefault),
         [first, rest @ ..] if first == "init" => match rest {
             [dir] => Ok(Invocation::Init {
                 dir: PathBuf::from(dir),
@@ -78,9 +82,33 @@ pub fn run_init(dir: &Path) -> Result<()> {
     // per `SPEC.md §4` so it never collides with entry commits.
     git(dir, &["commit", "--quiet", "-m", "init"])?;
 
+    // Record this as the last-used path so bare `journaltui` opens it next.
+    // Best-effort — if the config dir is unavailable we continue silently.
+    config::record_last_path(&journal_path);
+
     println!("initialized journal at {}", dir.display());
-    println!("run 'journaltui {}' to open it", journal_path.display());
+    println!("run 'journaltui' to open it");
     Ok(())
+}
+
+/// Resolve a bare `journaltui` invocation to a concrete journal path.
+/// Preference: `config.last_path` (if it exists on disk) → default path
+/// (if it exists) → error with a pointer to `init`.
+pub fn resolve_default_path() -> Result<PathBuf> {
+    let cfg = config::Config::load().unwrap_or_default();
+    if let Some(p) = cfg.last_path {
+        if p.exists() {
+            return Ok(p);
+        }
+    }
+    let default = config::default_journal_path()?;
+    if default.exists() {
+        return Ok(default);
+    }
+    bail!(
+        "no journal found — run 'journaltui init <dir>' to create one, or \
+         'journaltui <path>' to open an existing file"
+    );
 }
 
 /// Shell-out helper scoped to this subcommand. `git::Git` is for repos we've
@@ -147,8 +175,11 @@ mod tests {
     }
 
     #[test]
-    fn rejects_zero_args() {
-        assert!(parse(argv(&[])).is_err());
+    fn zero_args_opens_default() {
+        match parse(argv(&[])).unwrap() {
+            Invocation::OpenDefault => {}
+            other => panic!("expected OpenDefault, got {other:?}"),
+        }
     }
 
     #[test]

@@ -23,6 +23,7 @@ use ratatui::Terminal;
 
 use journaltui::app::App;
 use journaltui::cli::{self, Invocation};
+use journaltui::config;
 use journaltui::git::Git;
 use journaltui::journal::Journal;
 use journaltui::ui;
@@ -59,8 +60,9 @@ fn setup_terminal() -> Result<Tui> {
 fn main() -> Result<()> {
     let invocation = cli::parse(std::env::args())?;
 
-    let journal = match invocation {
-        Invocation::Open { path } => load_journal(&path)?,
+    let path = match invocation {
+        Invocation::Open { path } => path,
+        Invocation::OpenDefault => cli::resolve_default_path()?,
         Invocation::Init { dir } => {
             // `init` runs entirely before raw-mode setup so its prints and
             // any errors land in the user's normal shell. It does not launch
@@ -68,6 +70,10 @@ fn main() -> Result<()> {
             return cli::run_init(&dir);
         }
     };
+    let journal = load_journal(&path)?;
+    // Best-effort: record this as the most recently opened journal so bare
+    // `journaltui` next time goes straight here.
+    config::record_last_path(&path);
 
     // Detect git before entering raw mode — if pull prompts for auth on
     // stderr (e.g., missing SSH key), the user's shell should see the
