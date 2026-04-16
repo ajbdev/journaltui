@@ -1,0 +1,25 @@
+[package]
+name = "journaltui"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+anyhow = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+crossterm = "0.28"
+dirs = "5"
+rand = "0.8"
+ratatui = "0.29"
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"
+unicode-width = "0.1"
+
+[dev-dependencies]
+tempfile = "3"
+pretty_assertions = "1"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
