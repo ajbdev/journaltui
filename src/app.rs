@@ -29,6 +29,26 @@ const MESSAGES_CAP: usize = 100;
 /// collapse into one push (`SPEC.md §5`).
 pub const PUSH_DEBOUNCE: Duration = Duration::from_secs(3);
 
+/// How long a transient status overlay stays on screen before fading back
+/// to the persistent state (`SPEC.md §12`).
+pub const TRANSIENT_LIFETIME: Duration = Duration::from_secs(3);
+
+/// Severity of a transient status message. Drives color + glyph in the
+/// status line and the `:messages` modal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StatusKind {
+    Info,
+    Success,
+    Warn,
+}
+
+#[derive(Debug, Clone)]
+pub struct StatusMsg {
+    pub kind: StatusKind,
+    pub text: String,
+    pub at: Instant,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Focus {
     Calendar,
@@ -66,8 +86,13 @@ pub struct App {
     /// Rolling message log, oldest first. Shown by `:messages`.
     pub messages: VecDeque<String>,
     /// Persistent error banner; occupies the status line until the user hits
-    /// `Esc`. Phase 11 refines this into a typed `StatusMsg` with severity.
+    /// `Esc`. Errors stay sticky by spec — transient success/info overlays
+    /// use the separate `transient` slot so the user never loses an error
+    /// to a timer.
     pub sticky_error: Option<String>,
+    /// Transient colored overlay — success (✓), warning (⚠), or info.
+    /// Fades after `TRANSIENT_LIFETIME`; replaced by the next note_*.
+    pub transient: Option<StatusMsg>,
     /// Some iff the journal lives inside a git repo. Absent ⇒ git features
     /// are disabled silently (`SPEC.md §5`).
     pub git: Option<Git>,
@@ -93,6 +118,7 @@ impl App {
             modal: None,
             messages: VecDeque::new(),
             sticky_error: None,
+            transient: None,
             git: None,
             push_due: None,
             sync_state: SyncState::Idle,
@@ -129,7 +155,7 @@ impl App {
             Ok(()) => {
                 self.sync_state = SyncState::Idle;
                 self.last_synced = Some(Local::now());
-                self.push_message("pushed".to_string());
+                self.note_success("pushed");
             }
             Err(e) => {
                 let msg = format!("{e}");
@@ -148,18 +174,42 @@ impl App {
 
     // --- Notifications ----------------------------------------------------
 
-    /// Push an informational message into the rolling log and clear any
-    /// sticky error so the user sees the latest state.
+    /// Push a neutral informational message. Shows in the status line for
+    /// `TRANSIENT_LIFETIME` and in `:messages` forever (until the cap).
     pub fn note_info(&mut self, text: impl Into<String>) {
-        self.push_message(text.into());
-        self.sticky_error = None;
+        self.emit_transient(StatusKind::Info, text.into());
     }
 
-    /// Record an error on the sticky banner and in the rolling log.
+    /// Success feedback (`✓ …`, green). Same lifecycle as `note_info`.
+    pub fn note_success(&mut self, text: impl Into<String>) {
+        let s = format!("✓ {}", text.into());
+        self.emit_transient(StatusKind::Success, s);
+    }
+
+    /// Non-fatal warning (`⚠ …`, yellow). Same lifecycle as `note_info`.
+    pub fn note_warn(&mut self, text: impl Into<String>) {
+        let s = format!("⚠ {}", text.into());
+        self.emit_transient(StatusKind::Warn, s);
+    }
+
+    /// Record an error on the sticky banner and in the rolling log. Errors
+    /// stay until the user hits `Esc` — they don't fade on a timer.
     pub fn set_error(&mut self, text: impl Into<String>) {
         let s: String = text.into();
         self.push_message(format!("[!] {s}"));
         self.sticky_error = Some(s);
+        // A new error supersedes any ambient success/info overlay.
+        self.transient = None;
+    }
+
+    fn emit_transient(&mut self, kind: StatusKind, text: String) {
+        self.push_message(text.clone());
+        self.sticky_error = None;
+        self.transient = Some(StatusMsg {
+            kind,
+            text,
+            at: Instant::now(),
+        });
     }
 
     fn push_message(&mut self, s: String) {
@@ -406,6 +456,11 @@ impl App {
             if Instant::now() >= due {
                 self.push_due = None;
                 self.try_push();
+            }
+        }
+        if let Some(msg) = &self.transient {
+            if msg.at.elapsed() >= TRANSIENT_LIFETIME {
+                self.transient = None;
             }
         }
     }

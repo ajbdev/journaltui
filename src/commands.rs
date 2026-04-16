@@ -107,8 +107,8 @@ pub fn execute(cmd: Cmd, app: &mut App) -> Result<()> {
                 .clone()
                 .ok_or_else(|| anyhow::anyhow!("no git repo"))?;
             git.push_force_with_lease().context("git push")?;
-            app.note_info("pushed");
             app.last_synced = Some(chrono::Local::now());
+            app.note_success("pushed");
         }
         Cmd::Pull => {
             let git = app
@@ -116,7 +116,7 @@ pub fn execute(cmd: Cmd, app: &mut App) -> Result<()> {
                 .clone()
                 .ok_or_else(|| anyhow::anyhow!("no git repo"))?;
             git.pull().context("git pull")?;
-            app.note_info("pulled");
+            app.note_success("pulled");
         }
         Cmd::Today => {
             app.selected = app.today;
@@ -168,7 +168,7 @@ fn save_all(app: &mut App, bang: bool) -> Result<()> {
     }
 
     let n = dirty.len();
-    app.note_info(format!(
+    app.note_success(format!(
         "saved {n} {}",
         if n == 1 { "entry" } else { "entries" }
     ));
@@ -196,7 +196,7 @@ fn reload(app: &mut App, bang: bool) -> Result<()> {
     }
     app.journal.reload().context("reloading journal")?;
     app.buffers.clear();
-    app.note_info("reloaded");
+    app.note_success("reloaded");
     Ok(())
 }
 

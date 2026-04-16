@@ -16,15 +16,34 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Widget};
 
-use crate::app::{App, Focus, SyncState};
+use crate::app::{App, Focus, StatusKind, StatusMsg, SyncState};
 use crate::journal::{month_name, ordinal_suffix};
 
 pub fn render(area: Rect, buf: &mut Buffer, app: &App) {
+    // Precedence: sticky error (red, until Esc) > transient overlay
+    // (success/warn/info, fades on timer) > persistent fields.
     if let Some(err) = &app.sticky_error {
         render_error(area, buf, err);
         return;
     }
+    if let Some(msg) = &app.transient {
+        render_transient(area, buf, msg);
+        return;
+    }
     render_persistent(area, buf, app);
+}
+
+fn render_transient(area: Rect, buf: &mut Buffer, msg: &StatusMsg) {
+    let color = match msg.kind {
+        StatusKind::Info => Color::Gray,
+        StatusKind::Success => Color::Green,
+        StatusKind::Warn => Color::Yellow,
+    };
+    Paragraph::new(Line::from(Span::styled(
+        msg.text.clone(),
+        Style::default().fg(color).add_modifier(Modifier::BOLD),
+    )))
+    .render(area, buf);
 }
 
 fn render_error(area: Rect, buf: &mut Buffer, err: &str) {

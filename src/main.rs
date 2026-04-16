@@ -79,14 +79,17 @@ fn main() -> Result<()> {
     // stderr (e.g., missing SSH key), the user's shell should see the
     // message in context.
     let git = Git::detect(&journal.path);
-    if let Some(g) = &git {
-        // Spec §5: best-effort pull on startup. A failure is surfaced as a
-        // startup warning but does not block entering the TUI.
-        let _ = g.pull();
-    }
+    // Spec §5: best-effort pull on startup. A failure surfaces as a status-
+    // line warning once the app is constructed, but does not block entry.
+    let pull_err: Option<String> = git
+        .as_ref()
+        .and_then(|g| g.pull().err().map(|e| format!("{e}")));
 
     let today = Local::now().date_naive();
     let mut app = App::new(journal, today).with_git(git);
+    if let Some(msg) = pull_err {
+        app.note_warn(format!("pull failed: {msg}"));
+    }
 
     install_panic_hook();
     let mut terminal = setup_terminal()?;
