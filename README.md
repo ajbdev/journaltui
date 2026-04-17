@@ -22,6 +22,20 @@ One file (`journal.md`), one repo. Entries are `## Date` headers in reverse-chro
 
 ## Install
 
+**Pre-built binary (Linux / macOS):**
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/ajbdev/journaltui/master/install.sh | sh
+```
+
+Installs to `~/.local/bin`. Set `JOURNALTUI_INSTALL_DIR` to change the location. Pin a version with:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/ajbdev/journaltui/master/install.sh | sh -s v0.1.2
+```
+
+**From source:**
+
 ```
 cargo install --path .
 ```
