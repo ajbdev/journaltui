@@ -63,6 +63,10 @@ fn main() -> Result<()> {
     let path = match invocation {
         Invocation::Open { path } => path,
         Invocation::OpenDefault => cli::resolve_default_path()?,
+        Invocation::Version => {
+            println!("journaltui {}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
         Invocation::Init { dir } => {
             // `init` runs entirely before raw-mode setup so its prints and
             // any errors land in the user's normal shell. It does not launch

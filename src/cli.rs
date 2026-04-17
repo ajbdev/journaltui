@@ -21,6 +21,8 @@ pub enum Invocation {
     OpenDefault,
     /// Scaffold a new journal at `dir`.
     Init { dir: PathBuf },
+    /// Print version and exit.
+    Version,
 }
 
 /// Parse `std::env::args()` into an `Invocation`.
@@ -31,6 +33,9 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation> {
 
     match positional.as_slice() {
         [] => Ok(Invocation::OpenDefault),
+        [flag] if flag == "--version" || flag == "-V" || flag == "version" => {
+            Ok(Invocation::Version)
+        }
         [first, rest @ ..] if first == "init" => match rest {
             [dir] => Ok(Invocation::Init {
                 dir: PathBuf::from(dir),
