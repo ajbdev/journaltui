@@ -16,7 +16,7 @@ use ratatui::buffer::Buffer as TuiBuffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Paragraph, Widget};
+use ratatui::widgets::{Block, Borders, Paragraph, Widget, Wrap};
 use ratatui::Frame;
 use unicode_width::UnicodeWidthChar;
 
@@ -74,12 +74,11 @@ fn render_readonly_entry(buf: &mut TuiBuffer, area: Rect, app: &App) {
     let entry = app.journal.get(app.selected).expect("has_entry was true");
     let mut lines: Vec<Line> = Vec::new();
     for body_line in entry.body.lines() {
-        // No wrap here — Paragraph::wrap would re-flow, but for the pre-
-        // Browse Calendar-only view a simple truncation is acceptable and
-        // avoids disagreement with later buffer-rendered layout.
         lines.push(Line::from(tokenize_line(body_line)));
     }
-    Paragraph::new(lines).render(area, buf);
+    Paragraph::new(lines)
+        .wrap(Wrap { trim: false })
+        .render(area, buf);
 }
 
 fn render_placeholder(buf: &mut TuiBuffer, area: Rect) {
