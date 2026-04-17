@@ -199,9 +199,12 @@ pub fn layout_buffer(lines: &[String], cursor: CursorPos, width: u16) -> BufferL
     }
 }
 
-/// Hard-break wrap: walk the line adding char widths; when the next char
-/// would overflow, break at the current position. Returns byte ranges.
-/// Empty input yields one zero-width row so the cursor has somewhere to sit.
+/// Word-wrap: walk the line adding char widths; when the next char would
+/// overflow, break at the start of the last whitespace run if one exists
+/// in the current row, otherwise hard-break at the current position.
+/// Whitespace at the break point is consumed (eaten), so neither the
+/// broken row nor the continuation starts or ends with an orphan space.
+/// Falls back to hard-break for single words wider than `w`.
 fn wrap_line(line: &str, w: usize) -> Vec<(usize, usize)> {
     let mut rows = Vec::new();
     if line.is_empty() || w == 0 {
@@ -211,19 +214,50 @@ fn wrap_line(line: &str, w: usize) -> Vec<(usize, usize)> {
     let mut row_start = 0usize;
     let mut byte = 0usize;
     let mut cols = 0usize;
+    // Byte offset of the first whitespace char in the most recent
+    // whitespace run within the current row. `None` iff no whitespace has
+    // appeared since `row_start` — single long word, must hard-break.
+    let mut last_ws: Option<usize> = None;
+    let mut in_ws = false;
     while byte < line.len() {
         let ch = line[byte..].chars().next().expect("byte < len");
+        let ch_len = ch.len_utf8();
         let ch_cols = if ch == '\t' { TAB_COLS } else { ch.width().unwrap_or(0) };
         if cols + ch_cols > w && row_start != byte {
-            rows.push((row_start, byte));
-            row_start = byte;
+            if let Some(ws_at) = last_ws {
+                rows.push((row_start, ws_at));
+                row_start = ws_at;
+                // Eat the whitespace run so the next row starts on content.
+                while row_start < line.len() {
+                    let c = line[row_start..].chars().next().unwrap();
+                    if c != ' ' && c != '\t' {
+                        break;
+                    }
+                    row_start += c.len_utf8();
+                }
+            } else {
+                rows.push((row_start, byte));
+                row_start = byte;
+            }
+            byte = row_start;
             cols = 0;
+            last_ws = None;
+            in_ws = false;
             continue;
         }
+        let is_ws = ch == ' ' || ch == '\t';
+        if is_ws && !in_ws {
+            last_ws = Some(byte);
+        }
+        in_ws = is_ws;
         cols += ch_cols;
-        byte += ch.len_utf8();
+        byte += ch_len;
     }
-    rows.push((row_start, line.len()));
+    if row_start < line.len() {
+        rows.push((row_start, line.len()));
+    } else if rows.is_empty() {
+        rows.push((0, 0));
+    }
     rows
 }
 
@@ -325,9 +359,19 @@ mod tests {
     }
 
     #[test]
-    fn wrap_hard_break_at_exact_width() {
-        // "hello" fits exactly in 5 cols; "!" overflows → break.
-        assert_eq!(wrap_line("hello!", 5), vec![(0, 5), (5, 6)]);
+    fn wrap_word_boundary() {
+        // "hello world" at width 8: "hello" fits (5), space makes 6, "wo"
+        // makes 8 — then "r" overflows. Break at the space boundary.
+        let rows = wrap_line("hello world", 8);
+        // Row 0: "hello" (bytes 0..5), skip the space, Row 1: "world" (6..11).
+        assert_eq!(rows, vec![(0, 5), (6, 11)]);
+    }
+
+    #[test]
+    fn wrap_hard_break_when_no_whitespace() {
+        // Single long word — no whitespace to break on, falls back to
+        // hard break at the column limit.
+        assert_eq!(wrap_line("abcdef", 3), vec![(0, 3), (3, 6)]);
     }
 
     #[test]
@@ -336,9 +380,14 @@ mod tests {
     }
 
     #[test]
+    fn wrap_exact_fit_does_not_wrap() {
+        assert_eq!(wrap_line("hello", 5), vec![(0, 5)]);
+    }
+
+    #[test]
     fn layout_puts_cursor_at_wrap_boundary_on_next_row() {
-        // "abcdef" wrapped at 3: rows [(0,3), (3,6)]. Cursor at col=3 goes
-        // to the start of row 1, not the end of row 0.
+        // "abcdef" (no spaces) wrapped at 3: rows [(0,3), (3,6)]. Cursor
+        // at col=3 goes to the start of row 1, not the end of row 0.
         let layout = layout_buffer(
             &lines(&["abcdef"]),
             CursorPos { line: 0, col: 3 },
