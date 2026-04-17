@@ -106,7 +106,10 @@ impl Git {
             )?;
             let tree_sha = self.run(&["write-tree"], None, Some(&idx_path))?;
             let date_str = entry.date.format("%Y-%m-%d").to_string();
-            let commit_sha = self.run(
+            // Set the commit timestamp to noon on the entry's date so
+            // `git log` reads as a chronological timeline.
+            let timestamp = format!("{}T12:00:00", date_str);
+            let commit_sha = self.run_with_date(
                 &[
                     "commit-tree",
                     &tree_sha,
@@ -115,8 +118,7 @@ impl Git {
                     "-m",
                     &date_str,
                 ],
-                None,
-                None,
+                &timestamp,
             )?;
             parent = commit_sha;
         }
@@ -132,6 +134,32 @@ impl Git {
         // The working tree already holds the final `journal.md` (the save
         // step wrote it). No `git checkout` needed.
         Ok(())
+    }
+
+    /// Like `run`, but sets `GIT_AUTHOR_DATE` and `GIT_COMMITTER_DATE` so
+    /// the resulting commit carries the entry's date rather than "now".
+    fn run_with_date(&self, args: &[&str], date: &str) -> Result<String> {
+        let mut cmd = Command::new("git");
+        cmd.current_dir(&self.work_dir)
+            .args(args)
+            .env("GIT_AUTHOR_DATE", date)
+            .env("GIT_COMMITTER_DATE", date)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let output = cmd
+            .output()
+            .with_context(|| format!("spawning `git {}`", args.join(" ")))?;
+        if !output.status.success() {
+            bail!(
+                "git {}: {}",
+                args.join(" "),
+                String::from_utf8_lossy(&output.stderr).trim()
+            );
+        }
+        Ok(String::from_utf8(output.stdout)
+            .unwrap_or_default()
+            .trim()
+            .to_string())
     }
 
     /// Run `git <args>`, optionally piping `stdin` in and overriding the
@@ -304,5 +332,26 @@ mod tests {
             &["rev-parse", &format!("{second}^{{tree}}")],
         );
         assert_eq!(tree1, tree2);
+    }
+
+    #[test]
+    fn rebuild_sets_commit_dates_to_entry_dates() {
+        let (_dir, git) = make_repo();
+        let mut entries = BTreeMap::new();
+        entries.insert(entry(2026, 1, 15, "jan").date, entry(2026, 1, 15, "jan"));
+        entries.insert(entry(2026, 6, 20, "jun").date, entry(2026, 6, 20, "jun"));
+        fs::write(git.work_dir.join("journal.md"), render(&entries)).unwrap();
+        git.rebuild_history(&entries).unwrap();
+
+        // %aI = author date in strict ISO 8601. We expect noon on each
+        // entry's date.
+        let log = run_git(
+            &git.work_dir,
+            &["log", "--format=%s %aI", "--reverse", "HEAD"],
+        );
+        let lines: Vec<&str> = log.lines().collect();
+        // Skip the "init" commit (index 0).
+        assert!(lines[1].starts_with("2026-01-15 2026-01-15T12:00:00"), "got: {}", lines[1]);
+        assert!(lines[2].starts_with("2026-06-20 2026-06-20T12:00:00"), "got: {}", lines[2]);
     }
 }
